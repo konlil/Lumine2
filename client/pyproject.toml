@@ -28,6 +28,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+video = ["av>=14,<17"]
+
 [project.scripts]
 lumine2-client = "lumine2_client.run:main"
 

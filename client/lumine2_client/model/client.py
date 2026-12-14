@@ -77,6 +77,7 @@ class ModelClient:
         self._active_requests = 0
         self._closing = False
         self.server_reasoning = None
+        self.frame_encoder = None
         self.last_reasoning_context = None
         self.last_request_timing = None
 
@@ -171,6 +172,10 @@ class ModelClient:
         for key in sampling_keys:
             if key in health:
                 config[key] = health[key]
+        from lumine2_client.model.frame_transport import negotiate
+        self.frame_encoder = negotiate(health)
+        transport = "h264-v1" if self.frame_encoder else "jpeg"
+        print(f"Frame transport: {transport}", flush=True)
         print(f"Model server configuration ({mode} mode): "
               + json.dumps(config, ensure_ascii=False), flush=True)
 
@@ -179,6 +184,7 @@ class ModelClient:
         record = {
             "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
             "api_url": self.api_url,
+            "frame_transport": transport,
             "mode": mode,
             "reasoning": reasoning,
             "server_config": config,
@@ -190,6 +196,8 @@ class ModelClient:
 
     def reset(self) -> None:
         """Call POST /reset on the server to clear KV cache and history."""
+        if self.frame_encoder:
+            self.frame_encoder.reset()
         self.last_reasoning_context = None
         self.last_request_timing = None
         reset_url = self._service_route("/reset")
@@ -199,7 +207,7 @@ class ModelClient:
             raise RuntimeError(f"Server reset failed: {exc}") from exc
 
 
-    def complete(self, messages: list, model=None, *, observation_index=None) -> str:
+    def complete(self, messages: list, model=None, *, observation_index=None, frame_bgr=None) -> str:
         from time import perf_counter, time as wall_time
 
         self.last_reasoning_context = None
@@ -222,8 +230,19 @@ class ModelClient:
             # Instant mode: the server forces <|action_start|> and masks all
             # thought markers (action_only_v1), so replies are actions only.
             payload["action_only"] = True
+        encoder = self.frame_encoder if frame_bgr is not None else None
+        frame_type = "jpeg"
         encode_started = perf_counter()
-        encoded_payload = orjson.dumps(payload)
+        if encoder:
+            from lumine2_client.model.frame_transport import MEDIA_TYPE
+            try:
+                encoded_payload, frame_type = encoder.pack(payload, frame_bgr)
+                headers["Content-Type"] = MEDIA_TYPE
+            except (ValueError, RuntimeError, OSError, ImportError) as exc:
+                logging.warning("Disabling H.264 after encoder error: %s", exc)
+                encoder = self.frame_encoder = None
+        if not encoder:
+            encoded_payload = orjson.dumps(payload)
         encode_ms = (perf_counter() - encode_started) * 1000
         request_id = uuid.uuid4().hex
         headers["X-Evaluation-Request-Id"] = request_id
@@ -231,7 +250,9 @@ class ModelClient:
             timing = {
                 "request_id": request_id,
                 "request_bytes": len(encoded_payload),
-                "request_json_encode_ms": encode_ms,
+                "frame_type": frame_type,
+                "request_encode_ms": encode_ms,
+                "request_json_encode_ms": None if encoder else encode_ms,
                 "request_started_at_unix": wall_time(),
                 "request_started_monotonic": perf_counter(),
             }
@@ -239,6 +260,19 @@ class ModelClient:
             self.last_request_timing = dict(timing)
             try:
                 resp = self._request("post", self.api_url, data=encoded_payload, headers=headers, timeout=self.timeout)
+                if (encoder and resp.status_code == 409
+                        and resp.headers.get("X-Lumine-Frame-Error") == "resync"):
+                    # An explicit pre-inference rejection is the ONLY safe same-turn replay.
+                    encoder.reset()
+                    if frame_type == "key":
+                        logging.warning("Server rejected an H.264 keyframe; using JPEG for this session.")
+                        self.frame_encoder = None
+                    encoder = None
+                    headers["Content-Type"] = "application/json"
+                    encoded_payload = orjson.dumps(payload)
+                    timing.update(frame_type="jpeg_resync", rejected_bytes=timing["request_bytes"],
+                                  request_bytes=len(encoded_payload))
+                    resp = self._request("post", self.api_url, data=encoded_payload, headers=headers, timeout=self.timeout)
             finally:
                 timing.update(
                     response_received_at_unix=wall_time(),
@@ -246,6 +280,11 @@ class ModelClient:
                 )
                 self.last_request_timing = dict(timing)
             resp.raise_for_status()
+            if encoder:
+                encoder.reference = resp.headers.get("X-Lumine-Frame-Id")
+                if not encoder.reference:
+                    logging.warning("Missing frame acknowledgment; switching to JPEG.")
+                    self.frame_encoder = None
             timing["response_bytes"] = len(resp.content)
             server_timing = resp.headers.get("X-Evaluation-Timing")
             if isinstance(server_timing, str):

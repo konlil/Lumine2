@@ -42,6 +42,9 @@ dependencies = [
     "orjson==3.11.9",
 ]
 
+[project.optional-dependencies]
+video = ["av>=14,<17"]
+
 [tool.setuptools.packages.find]
 include = ["sash*"]
 

@@ -132,6 +132,54 @@ class CapturePipelineTests(unittest.TestCase):
         self.assertIs(stored[0], f1)
         self.assertIs(stored[1], f3)
 
+    def test_windows_start_capture_without_border_toggle_support(self):
+        from lumine2_client.env import windows_desktop
+
+        callbacks = {}
+        stored = []
+        errors = []
+        closed = threading.Event()
+        frame = types.SimpleNamespace(
+            frame_buffer=np.full((4, 6, 4), 23, dtype=np.uint8),
+            width=6, height=4, timespan=0,
+        )
+
+        class _NoBorderToggleCapture:
+            def __init__(self, **kwargs):
+                self.draw_border = kwargs.get("draw_border")
+
+            def event(self, fn):
+                callbacks[fn.__name__] = fn
+                return fn
+
+            def start_free_threaded(self):
+                # WGC accepts construction but rejects border toggles on startup.
+                if self.draw_border is not None:
+                    raise RuntimeError(
+                        "Toggling the capture border is not supported by the "
+                        "Graphics Capture API on this platform.")
+                callbacks["on_frame_arrived"](frame, None)
+                callbacks["on_closed"]()
+                return "control"
+
+        fake_mod = types.ModuleType("windows_capture")
+        fake_mod.WindowsCapture = _NoBorderToggleCapture
+        fake_mod.Frame = object
+        fake_mod.InternalCaptureControl = object
+        with patch.dict(sys.modules, {"windows_capture": fake_mod}):
+            try:
+                windows_desktop.start_capture(
+                    1, store_frame=stored.append,
+                    capture_failed=errors.append, capture_closed=closed.set,
+                )
+            except RuntimeError as exc:
+                self.fail(f"Capture must work without optional border control: {exc}")
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0].shape, (4, 6, 4))
+        self.assertTrue(closed.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

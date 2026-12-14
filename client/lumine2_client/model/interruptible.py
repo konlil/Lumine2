@@ -21,6 +21,10 @@ class InterruptibleModel:
         return self.client.mode
 
     @property
+    def frame_encoder(self):
+        return getattr(self.client, "frame_encoder", None)
+
+    @property
     def last_reasoning_context(self):
         return self.client.last_reasoning_context
 

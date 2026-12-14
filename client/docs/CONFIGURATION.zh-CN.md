@@ -20,6 +20,52 @@
 
 </details>
 
+**Windows 通过 SSH 连接云端 Server**
+
+将 [`.env.example`](../.env.example) 中的 `SSH_*` 配置填写到 `client/.env`，然后双击 `client/start_ssh_tunnel.bat`，或在 PowerShell 中运行：
+
+```powershell
+cd D:\Github\Lumine2\client
+.\start_ssh_tunnel.bat
+```
+
+脚本始终读取脚本所在目录的 `.env`；也可通过 `-EnvFile "其他配置路径"` 指定文件。`-CheckConfig` 只检查配置，不建立连接。配置值按字面读取，支持单引号、双引号和注释，不执行变量替换或命令。
+
+| `.env` 配置 | 说明 | 默认值 |
+| --- | --- | --- |
+| `SSH_HOST` | 云实例的 SSH 主机名或 IPv4 地址 | 必填 |
+| `SSH_USER` | SSH 用户名 | 必填 |
+| `SSH_PORT` | 云平台提供的 SSH 端口 | `22` |
+| `SSH_LOCAL_PORT` | Windows 本地转发端口，仅监听 `127.0.0.1` | `8000` |
+| `SSH_REMOTE_HOST` | 从 SSH 登录实例访问的 Server 地址 | `127.0.0.1` |
+| `SSH_REMOTE_PORT` | Server 监听端口 | `8000` |
+| `SSH_PASSWORD` | 密码登录；通过 OpenSSH askpass 读取，不写入进程命令行 | 空 |
+| `SSH_IDENTITY_FILE` | 可选的私钥文件；相对路径以 `.env` 所在目录为准 | 空 |
+
+`SSH_PASSWORD` 非空时使用密码登录；留空时使用私钥或 SSH agent，采用非交互认证。真实密码只放入已被 Git 忽略的 `.env`，不要填写到示例文件。脚本只需要 Windows 自带的 OpenSSH Client，无需先安装 Client 的 Python 环境。
+
+隧道建立后会检查 `/health`；云端 Server 尚未启动时会提示，但保持隧道运行。保持终端打开，按 **Ctrl+C** 停止并释放本次启动的 SSH 进程。端口已占用时会显示占用进程 PID，不会终止已有进程。连接断开后重新运行脚本即可。
+
+客户端的 `MODEL_API_URL` 应使用 `http://127.0.0.1:<SSH_LOCAL_PORT>/v1/chat/completions`；修改本地端口时同时更新该地址。SSH 密码和服务 API Key 是独立配置。
+
+### 可选：H.264 帧间压缩
+
+在 Client、Server 各自的 Python 环境中运行 `python -m pip install "av>=14,<17"`（或安装当前目录的 `.[video]` 可选依赖）。更新两端代码并重启服务和客户端。原有 API 地址和 SSH 隧道都可以继续使用。客户端显示 `Frame transport: h264-v1` 才表示启用，`Frame transport: jpeg` 表示仍使用完整 JPEG 请求。
+
+| `client/.env` 设置 | 默认值 | 用途 |
+| --- | --- | --- |
+| `LUMINE_FRAME_TRANSPORT` | `auto` | 双端可用时自动启用。`jpeg` 强制使用原协议；`h264` 优先请求压缩，不支持时会提示并退回 JPEG。 |
+| `LUMINE_H264_CRF` | `26` | 1 至 51。调低保留更多细节，调高降低流量。建议保持分辨率不变，先比较 24、26、28 的任务文字可读性。 |
+| `LUMINE_H264_KEYINT` | `30` | 1 至 300，按请求帧数计的最大关键帧间隔。设为 1 可对照逐帧独立编码；场景切换可能提前产生关键帧。 |
+
+首帧、切换任务或画面尺寸、重置或丢失确认后发送独立关键帧。其他帧可引用服务端已确认的画面，同时复用系统提示词。压缩是有损的。日志中的 `processed_frame` 仍是客户端原画面编码的 JPEG，和服务端重建图像可能有细微差异。开关参数修改后需重启客户端。
+
+看每步的 `transport_timing`：`frame_type` 为 `key`、`delta`、`jpeg` 或 `jpeg_resync`，`request_bytes` 为最后一次请求大小，重传时另加 `rejected_bytes`。`request_encode_ms` 包含视频编码或 JSON 打包；`server_timing.frame_decode_ms` 包含云端还原和转 JPEG 时间，已计入 `server_total_ms`。判断是否流畅要比较相邻动作空档，不能只看压缩率。
+
+在 `client/` 下可用 `python bench_frame_transport.py execution_data/原始日志.jsonl --crf 26 --keyint 30` 离线回放带 `system_message` 的原始 Reasoning 日志。需要本仓库的 `server/` 源码、PyAV 和 Pillow，不需要 GPU。回放比较原始请求、逐帧 H.264 和帧间 H.264；后两者的差异包括提示词复用。回放输入是历史 JPEG 解码图，实际运行直接编码缩放后的原始像素。PSNR 衡量像素误差，不代表任务成功率。
+
+### 模型服务地址
+
 使用 `--model-api-url URL` 可以为本次运行选择兼容的推理服务。客户端依次检查命令行参数、`MODEL_API_URL` 和 `MODEL_BASE_URL`，最后使用 `http://localhost:8000`。客户端会加载 `client/` 目录和当前工作目录的 `.env`，已有环境变量优先于 `.env`。
 
 三种配置都接受服务根地址、`/v1` 根地址，以及完整的 `/v1/chat/completions` 或 `/chat/completions` 地址。客户端保留反向代理的路径前缀。例如，`https://example.org/lumine/v1/chat/completions` 对应 `https://example.org/lumine/health` 和 `https://example.org/lumine/reset`。旧格式 `https://example.org/lumine/chat/completions` 使用相同的健康检查和重置地址。

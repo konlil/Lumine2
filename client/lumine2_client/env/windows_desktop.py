@@ -251,10 +251,8 @@ def close_display():
 def start_capture(monitor_index, *, store_frame, capture_failed, capture_closed,
                   stop_event=None, min_capture_interval=MIN_CAPTURE_INTERVAL):
     from windows_capture import WindowsCapture, Frame, InternalCaptureControl
-    try:
-        capture = WindowsCapture(cursor_capture=True, draw_border=False, monitor_index=monitor_index)
-    except Exception:
-        capture = WindowsCapture(cursor_capture=True, monitor_index=monitor_index)
+    # Keep the system default border; older Windows builds reject explicit toggles at startup.
+    capture = WindowsCapture(cursor_capture=True, draw_border=None, monitor_index=monitor_index)
 
     last_capture_monotonic = None
 

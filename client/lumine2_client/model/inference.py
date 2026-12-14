@@ -60,7 +60,13 @@ def infer_action(model_client, frame, instruction, system_message,
               "inference_started_at_unix": time.time()}
     phase = "preprocess"
     try:
-        processed = process_frame(frame)
+        video = getattr(model_client, "frame_encoder", None) is not None and frame is not None
+        options = {}
+        if video:
+            # Encode from the original resized pixels, not a decompressed log JPEG.
+            processed, options["frame_bgr"] = process_frame(frame, return_pixels=True)
+        else:
+            processed = process_frame(frame)
         record["processed_frame"] = processed
         content = ([{"type": "image_url", "image_url": f"data:image/jpeg;base64,{processed}"}]
                    if processed else [])
@@ -68,7 +74,8 @@ def infer_action(model_client, frame, instruction, system_message,
         record.update(request_started_at_unix=time.time(),
                       request_started_monotonic=time.perf_counter())
         try:
-            output = model_client.complete([system_message, {"role": "user", "content": content}], observation_index=observation_index)
+            output = model_client.complete([system_message, {"role": "user", "content": content}],
+                                           observation_index=observation_index, **options)
         finally:
             # Stamp in the worker, before history parsing or coordinator waits.
             record.update(response_received_at_unix=time.time(),
@@ -127,7 +134,7 @@ if os.environ.get("LUMINE_FRAME_SIZE"):
     _TARGET_FRAME_SIZE = parse_frame_size(os.environ["LUMINE_FRAME_SIZE"])
 
 
-def process_frame(frame):
+def process_frame(frame, *, return_pixels=False):
     if frame is None:
         return None
     if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8:
@@ -153,7 +160,8 @@ def process_frame(frame):
     ok, encoded = cv2.imencode(".jpg", resized)
     if not ok:
         raise RuntimeError("Failed to JPEG-encode captured frame")
-    return base64.b64encode(encoded).decode("utf-8")
+    jpeg = base64.b64encode(encoded).decode("utf-8")
+    return (jpeg, resized) if return_pixels else jpeg
 
 
 def cancelled_record(model_client, observation_index, metadata, *, cancelled):

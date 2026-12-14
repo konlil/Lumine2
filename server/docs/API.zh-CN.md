@@ -11,6 +11,12 @@
 
 服务端维护一个会话及其历史和 KV 缓存。每次请求只需发送**系统提示词和当前用户轮次（一帧）**；`messages` 中更早的轮次会被忽略。
 
+**可选二进制传输 `h264-v1`**：[客户端配置](../../client/docs/CONFIGURATION.zh-CN.md) 中的帧间压缩只用于单帧、非流式请求。默认 JSON 接口继续接受 JPEG。Server 安装 `av>=14,<17` 并重启后，`GET /health` 的 `frame_transports` 会列出 `h264-v1`。
+
+- 同一 POST 地址，`Content-Type: application/vnd.lumine.h264-v1`。请求体为单行 UTF-8 JSON、一个换行字节和一个 Annex B 访问单元。禁用 B 帧和编码等待，每次请求对应一幅图像。JSON 的 `frame_meta` 包含原始 `width`、`height`、二进制部分的 `crc32` 和 `base`；最后一条用户消息保留 `observation_index`，`content` 为 `[]`。
+- 关键帧包含参数集、完整系统消息和 `base: null`。增量帧仅发送用户消息，`base` 必须与上一次成功响应的 `X-Lumine-Frame-Id` 一致。解码器和缓存提示词归当前单请求槽所有。收到合法帧后恢复完整 JPEG 和系统消息，原来的历史管理和推理逻辑继续使用独立图片。`POST /reset` 清空视频参考状态。
+- 仅在推理前拒绝视频帧时返回 `409` 和 `X-Lumine-Frame-Error: resync`；客户端只在这个信号下把同一帧以 JPEG 重发一次。普通繁忙、网络超时或响应丢失不重发这次推理；下一次视频请求从关键帧开始。
+
 在 `server/` 目录准备 `frame.jpg`，等待服务就绪后运行以下示例。[训练时的提示词模板](../sash/assets/default_prompt.txt)需要替换两处占位符：默认模式将 `<thinking_mode>` 设为 `Adaptive Thinking`，`--no-reasoning` 模式设为 `Instant`；`<instruction>` 填写当前任务。
 
 ```python

@@ -68,7 +68,7 @@ import torch
 from PIL import Image
 from transformers import AutoProcessor
 
-from sash import ENGINE, engine
+from sash import ENGINE, engine, frame_transport
 from sash.engine import GraphExecutor, Req, MODEL_PATH, DEVICE, DTYPE, _gumbel_argmax
 from sash.vision_preprocess import (
     HAS_TORCHVISION_JPEG,
@@ -318,6 +318,7 @@ _kv_window      = 32768    # overwritten by --kv-window at startup
 _stateless      = False    # overwritten by --stateless at startup; reset before every request
 _force_thinking_steps = -1 # <= 0 disables periodic forced thinking
 _request_slot_lock = threading.Lock()  # non-blocking 409 guard for active HTTP requests/SSE streams
+_frame_decoder = frame_transport.FrameDecoder()  # protected by the request slot, not the KV cache
 _inference_lock = threading.RLock()  # one GPU operation at a time (active turn or background compaction)
 _tp2_health_cache: dict | None = None
 _context_compact_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="ctx-compact")
@@ -1965,7 +1966,14 @@ async def chat_completions(request: Request):
     raw_body = await request.body()
     body_ready = time.perf_counter()
     json_cpu_start = time.thread_time()
-    body = json.loads(raw_body)
+    packet = None
+    if request.headers.get("content-type", "").split(";", 1)[0].lower() == frame_transport.MEDIA_TYPE:
+        try:
+            body, packet = frame_transport.unpack(raw_body)
+        except frame_transport.FrameRejected as exc:
+            raise HTTPException(409, str(exc), headers={"X-Lumine-Frame-Error": "resync"}) from exc
+    else:
+        body = json.loads(raw_body)
     json_cpu_ms = (time.thread_time() - json_cpu_start) * 1000
     json_ready = time.perf_counter()
     parse_ms = (json_ready - t_parse) * 1000
@@ -2051,7 +2059,21 @@ async def chat_completions(request: Request):
             raise
 
     t0 = time.perf_counter()
+    frame_id = None
     try:
+        if packet is not None:
+            # Decode only after acquiring the slot. A busy request cannot advance the reference.
+            transport_timing["frame_type"] = "key" if body["frame_meta"]["base"] is None else "delta"
+            try:
+                _frame_decoder.restore(body, packet)
+            except frame_transport.FrameRejected as exc:
+                raise HTTPException(409, str(exc), headers={"X-Lumine-Frame-Error": "resync"}) from exc
+            frame_id = _frame_decoder.reference
+            sys_msgs = body["messages"][:1]
+            cur_user = body["messages"][-1]
+            transport_timing["frame_decode_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+        else:
+            _frame_decoder.reset()
         predecoded = await _predecode_user_image_maybe_async(cur_user)
         image_predecode_ms = (time.perf_counter() - t0) * 1000
 
@@ -2260,6 +2282,8 @@ async def chat_completions(request: Request):
     )
     response.headers["X-Evaluation-Timing"] = json.dumps(transport_timing, separators=(",", ":"))
     response.headers["X-Evaluation-Request-Id"] = request_id
+    if frame_id is not None:
+        response.headers["X-Lumine-Frame-Id"] = frame_id
     return response
 
 
@@ -2272,6 +2296,7 @@ async def reset():
         with _inference_lock:
             _drain_pending_context_compact_locked()
             _do_reset(source="api")
+            _frame_decoder.reset()
             _refresh_tp2_health_cache_locked()
 
     try:
@@ -2331,6 +2356,7 @@ async def health():
         return {
             "status":        "ok",
             "engine":        ENGINE,
+            "frame_transports": frame_transport.TRANSPORTS,
             "busy":          busy,
             "action_only_supported": True,
             "action_only_protocol_version": ACTION_ONLY_PROTOCOL_VERSION,

@@ -113,6 +113,16 @@ $env:MODEL_API_URL="http://127.0.0.1:8000/v1/chat/completions"
   --execution-data-path "execution_data/cyberpunk2077_run1.jsonl"
 ```
 
+使用本地的 SOC PBS3 配置时，可在 SSH 隧道和游戏窗口就绪后，双击 `client/start_lumine_client.bat`。脚本使用 `client/.venv` 中的 Python，默认选择 `soc_pbs3_cn`；任务和游戏进程从 `config.json` 读取，服务地址沿用客户端的 `.env` 和环境变量配置。日志仍保存在 `client/execution_data/`。
+
+脚本支持追加所有客户端参数，例如先运行 10 步：
+
+```powershell
+.\start_lumine_client.bat --max-steps 10
+```
+
+不追加参数时，默认等待 5 秒后持续运行，按 **Ctrl+F12** 或 **Ctrl+C** 停止。也可用 `--game` 覆盖默认游戏，用 `--help` 查看参数；缺少虚拟环境时脚本会提示先运行 `install.ps1`。
+
 API 地址的端口应与第 2 步一致；`--start-delay 5` 表示等待 5 秒后开始控制，`--max-steps 0` 表示持续运行直到手动停止。`--execution-data-path` 指定本次日志文件；每次测试建议更换文件名，使用同名文件会追加记录。
 
 倒计时内切到游戏窗口；配置了进程名时，客户端会尝试自动聚焦。使用自己已激活的 Python 环境时，`python run.py` 和 `python -m lumine2_client` 也可启动，参数相同。
