@@ -6,10 +6,13 @@ from concurrent.futures import wait
 import math
 import time
 
-from lumine2_client.model.action_protocol import canonical_key
+from lumine2_client.model.action_protocol import NUM_CHUNK, canonical_key
 
 
 MAX_EXTENSION_MS = 250
+MAX_GUARDED_MS = 600
+MAX_FORWARD_LATENCY_MS = 1200
+MAX_VIEW_CORRECTION = 64
 
 
 class ActionKind(str, Enum):
@@ -27,12 +30,15 @@ class ContinuitySettings:
     visual_feedback: bool = True
 
     def __post_init__(self):
-        if self.mode not in ("default", "adaptive"):
-            raise ValueError("mode must be default or adaptive")
-        if type(self.max_extension_ms) is not int or not 0 <= self.max_extension_ms <= MAX_EXTENSION_MS:
-            raise ValueError(f"max_extension_ms must be an integer between 0 and {MAX_EXTENSION_MS}")
+        if self.mode not in ("default", "adaptive", "guarded"):
+            raise ValueError("mode must be default, adaptive or guarded")
+        limit = MAX_GUARDED_MS if self.mode == "guarded" else MAX_EXTENSION_MS
+        if type(self.max_extension_ms) is not int or not 0 <= self.max_extension_ms <= limit:
+            raise ValueError(f"max_extension_ms must be an integer between 0 and {limit}")
         if type(self.visual_feedback) is not bool:
             raise ValueError("visual_feedback must be boolean")
+        if self.mode == "guarded" and not self.visual_feedback:
+            raise ValueError("guarded mode requires visual_feedback")
 
     @classmethod
     def read(cls, value):
@@ -88,15 +94,40 @@ class ActionContinuity:
     def __init__(self, settings, profile):
         self.settings = settings
         self.continuous = frozenset(key for key, kind in profile.items() if kind == ActionKind.CONTINUOUS)
+        self.streak = 0
+        self._last_index = None
+
+    def begin_batch(self, action, index, reasoning, *, latency_ms):
+        """Build confidence from consecutive executed observations, never from elapsed time."""
+        if self.settings.mode != "guarded":
+            return
+        if self._last_index is None or index != self._last_index + 1:
+            self.streak = 0
+        self._last_index = index
+        # Only sustained forward travel. Allow a small view correction but never replay it.
+        steady = (not reasoning and 0 < latency_ms <= MAX_FORWARD_LATENCY_MS
+                  and len(action) == NUM_CHUNK and "w" in self.continuous
+                  and all(not wheel and set(keys) in ({"w"}, {"w", "shift"})
+                          for (_, _, wheel), keys in action)
+                  and sum(abs(dx) + abs(dy) for (dx, dy, _), _ in action) <= MAX_VIEW_CORRECTION)
+        self.streak = self.streak + 1 if steady else 0
+
+    def extension_limit_ms(self):
+        cap = self.settings.max_extension_ms
+        if self.settings.mode == "guarded" and self.streak < 4:
+            return min(cap, (0, 0, 100, 250)[self.streak])
+        return cap
 
     def eligible(self, action, active_keys):
+        if self.settings.mode == "guarded":
+            return frozenset({"w"}) if self.streak and "w" in active_keys else frozenset()
         tail = action[-2:]
         if len(tail) != 2 or any(any(mouse) or set(keys) - self.continuous for mouse, keys in tail):
             return frozenset()
         return self.continuous.intersection(active_keys, *(keys for _, keys in tail))
 
     def budget_end(self, batch_finished_at, requested_at, prediction):
-        return min(batch_finished_at + self.settings.max_extension_ms / 1000, requested_at + prediction)
+        return min(batch_finished_at + self.extension_limit_ms() / 1000, requested_at + prediction)
 
     @staticmethod
     def _motion(previous, current):
@@ -120,8 +151,10 @@ class ActionContinuity:
         return None
 
     def handoff(self, game, action, successor, requested_at, prediction, focus, observation, record,
-                *, batch_finished_at=None, clock=time.monotonic, wait_for_reply=wait):
+                *, batch_finished_at=None, clock=time.monotonic, wait_for_reply=wait, takeover=None):
         """Keep only an already held, affirmatively profiled control."""
+        if self.settings.mode == "guarded":
+            record.update(forward_streak=self.streak, extension_limit_ms=self.extension_limit_ms())
         eligible = self.eligible(action, game.active_keys)
         game._release_keys(game.active_keys - eligible)
         started = None
@@ -144,6 +177,9 @@ class ActionContinuity:
             while True:
                 if game.stop_event.is_set():
                     reason = "operator_stop"
+                    return False
+                if takeover is not None and takeover():
+                    reason = "mouse_takeover"
                     return False
                 if not focus or game.continuity_focus() != focus:
                     reason = "focus_changed"
@@ -187,6 +223,8 @@ class ActionContinuity:
                 wait_for_reply((successor,), timeout=min(0.012, deadline - now))
         finally:
             record["reason"] = reason
+            if reason not in ("extension_budget_elapsed", "successor"):
+                self.streak = 0
             if started is not None:
                 record["extension"] = {"held_keys": sorted(eligible), "relative_motion": [0, 0, 0],
                                        "started_monotonic": started, "duration_ms": (clock() - started) * 1000}

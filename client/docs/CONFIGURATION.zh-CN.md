@@ -181,12 +181,16 @@ cd D:\Github\Lumine2\client
 
 ### 自适应移动续接
 
-在 `config.json` 顶层将 `action_continuity.mode` 设为 `adaptive`，并在对应的 `games.<game>` 中配置 `action_profile`，即可启用。默认模式 `default` 沿用上面的批次交接按键。动作配置为空时不会自适应延长任何按键。
+可在 `config.json` 顶层设置 `action_continuity`，也可在 `games.<game>` 内单独设置，后者会整体覆盖顶层配置。默认模式 `default` 沿用原来的批次交接按键。`adaptive` 用于短暂延迟，`guarded` 仅在连续直行时逐步延长前进键。两个续接模式都需要配置游戏的 `action_profile`。
+
+`soc_pbs3_cn` 默认使用 `guarded`，只把 `W` 标为 `continuous`。只有每片都按住 W、可同时按 Shift、没有其他按键或滚轮、整批鼠标位移绝对值之和不超过 64，且本次请求不含思考、耗时不超过 1200 ms，才累计直行次数。前 3 批的额外上限分别为 0、100、250 ms，第 4 批起使用该游戏的 `max_extension_ms`（当前 550）。所有阶段都受配置上限和预测返回时刻约束，只保持 W，不延长 Shift 或重复鼠标位移。短按、转向幅度过大、漏掉一批或视觉检查失败后重新计数。
+
+画面变化不能直接表示距目标还有多远。近距离操作容易冲过头时，将游戏内的 `max_extension_ms` 降到 300 或 400，重启 Client。恢复原行为则把该游戏的 `action_continuity` 整项替换为 `{"mode":"default"}`。使用 `--user-mouse-pause-ms 750` 可在 Windows 启用物理鼠标接管。每步日志的 `action_continuity` 会记录直行次数 `forward_streak`、上限 `extension_limit_ms`、实际等待 `extension.duration_ms`（未续接时 `extension` 为 null）和结束原因 `reason`。
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `action_continuity.max_extension_ms` | `180` | 0 至 250 的整数。续接最晚在最后一片结束后的设定时限或预测动作回复时刻停止，以较早者为准。设为 0 可跳过续接等待。 |
-| `action_continuity.visual_feedback` | `true` | 检查现有捕获画面是否显示持续运动，遇到场景突变或停滞时松键。开启或关闭都要求画面仍然新鲜，且前台窗口没有变化。 |
+| `action_continuity.max_extension_ms` | `180` | `adaptive` 允许 0 至 250，`guarded` 允许 0 至 600 的整数。设为 0 可跳过续接等待。 |
+| `action_continuity.visual_feedback` | `true` | `guarded` 必须开启。检查画面是否持续变化，场景突变、停滞、画面过期或前台窗口变化时松键。 |
 | `games.<game>.action_profile` | `{}` | 将动作协议中的按键映射为 `continuous`、`pulse`、`model_timed`、`relative_motion` 或 `unknown`。只有明确标记为 `continuous` 的键盘移动键可以续接。 |
 
 续接只保持最后两片动作都包含且仍按住的移动键。其他输入遵循模型时序。收到停止指令、失去焦点、超时、请求失败或收到不兼容的回复时会松键。带内联思考的回复不参与动作延迟估计，收到后松开续接的移动键。

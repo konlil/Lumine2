@@ -185,7 +185,11 @@ def run_evaluation(run_loop, argv=None):
     select_game(args, games)
     apply_config(args, games)
     print(f"Instruction: {args.instruction}", flush=True)
-    print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
+    if args.action_continuity.mode == "default":
+        print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
+    else:
+        print(f"Movement continuity: {args.action_continuity.mode}, "
+              f"max extension {args.action_continuity.max_extension_ms} ms", flush=True)
     from lumine2_client.env.game_env import CAPTURE_BEFORE_COUNTDOWN, GeneralGameEnv
     from lumine2_client.model.client import make_model_client
     from lumine2_client.model.inference import set_target_frame_size

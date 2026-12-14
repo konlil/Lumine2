@@ -449,8 +449,9 @@ class GeneralGameEnv(gym.Env):
         if visual_feedback:
             import cv2
 
-            thumb = cv2.resize(frame[:, :, :3], (20, 12), interpolation=cv2.INTER_AREA)
-            signature = tuple(map(int, thumb.mean(axis=2).ravel()))
+            # Downsample contiguous BGRA first: avoid a full-screen BGR copy per handoff check.
+            thumb = cv2.resize(frame, (20, 12), interpolation=cv2.INTER_AREA)
+            signature = tuple(map(int, thumb[:, :, :3].mean(axis=2).ravel()))
         return Observation(frame_id, captured, signature, frame.shape[:2])
 
     def step(self, action, *, keep_inputs=None, on_slice=None, on_batch_complete=None):

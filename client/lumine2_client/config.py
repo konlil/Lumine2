@@ -12,7 +12,7 @@ from lumine2_client.paths import CONFIG_PATH
 # makes sense per game.
 REQUIRED_CONFIG_FIELDS = {"default_instruction", "default_handoff_release_keys"}
 CONFIG_FIELDS = REQUIRED_CONFIG_FIELDS | {"games", "action_continuity"}
-GAME_CONFIG_FIELDS = {"instruction", "process_name", "handoff_release_keys", "action_profile"}
+GAME_CONFIG_FIELDS = {"instruction", "process_name", "handoff_release_keys", "action_profile", "action_continuity"}
 
 
 def read_config(config_path, known_games):
@@ -78,5 +78,5 @@ def apply_config(args, known_games):
         if args.process_name is not None:
             args.process_name = args.process_name.strip()
     args.handoff_release_keys = game_config.get("handoff_release_keys", config["default_handoff_release_keys"])
-    args.action_continuity = config.get("action_continuity", ContinuitySettings())
+    args.action_continuity = game_config.get("action_continuity", config.get("action_continuity", ContinuitySettings()))
     args.action_profile = game_config.get("action_profile", {})

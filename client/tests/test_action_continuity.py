@@ -71,7 +71,7 @@ class ActionContinuityTests(unittest.TestCase):
         self.adapter = ActionContinuity(ContinuitySettings("adaptive", 250), action_profile({"W": "continuous"}))
 
     def run_handoff(self, ready_at, *, action=MOVING, reply=MOVING, fail=None, prediction=1.0,
-                    ready=False, reasoning=False, batch_finished_at=None):
+                    ready=False, reasoning=False, batch_finished_at=None, takeover=None):
         next_reply = Future()
         record = {}
         samples = []
@@ -90,7 +90,7 @@ class ActionContinuityTests(unittest.TestCase):
         keep = self.adapter.handoff(self.game, action, next_reply, 0, prediction, 1,
                                     Observation(1, .01, (100,) * 8), record,
                                     batch_finished_at=batch_finished_at,
-                                    clock=lambda: self.game.time, wait_for_reply=advance)
+                                    clock=lambda: self.game.time, wait_for_reply=advance, takeover=takeover)
         if not keep:
             self.game.active_keys.clear()
         return keep, record, samples
@@ -233,6 +233,75 @@ class ActionContinuityTests(unittest.TestCase):
         keep, _, waits = self.run_handoff(.41)
         self.assertFalse(keep)
         self.assertEqual([], waits)
+
+    def guarded(self):
+        self.adapter = ActionContinuity(ContinuitySettings('guarded', 550),
+                                        action_profile({'W': 'continuous'}))
+
+    def guarded_step(self, index, action=MOVING, *, reasoning=False, latency_ms=700, **kwargs):
+        self.game = Game()
+        self.game.active_keys = set(action[-1][1])
+        self.adapter.begin_batch(action, index, reasoning, latency_ms=latency_ms)
+        return self.run_handoff(kwargs.pop('ready_at', 1.5), action=action, **kwargs)
+
+    def test_guarded_ramp_and_only_forward_during_small_camera_correction(self):
+        self.guarded()
+        run = [((4, -1, 0), ['w', 'shift'])] * 6
+        for i, expected in enumerate([0, 100, 250, 550]):
+            keep, trace, samples = self.guarded_step(i, run)
+            self.assertFalse(keep)
+            self.assertAlmostEqual(.2 + expected / 1000, self.game.time)
+            self.assertTrue(all(held == {'w'} for held in samples))
+            self.assertFalse(self.game.active_keys)
+        keep, trace, _ = self.guarded_step(4, run, ready_at=.65)
+        self.assertTrue(keep)
+        self.assertEqual({'w'}, self.game.active_keys)
+        keep, trace, _ = self.guarded_step(5, reply=STOP, ready_at=.28)
+        self.assertFalse(keep)
+        self.assertLessEqual(self.game.time, .2921)
+        self.assertFalse(self.game.active_keys)
+        self.assertFalse(self.guarded_step(6)[2])
+
+    def test_guarded_does_not_coast_through_taps_turns_or_discrete_inputs(self):
+        self.guarded()
+        for bad in [STOP[:1] + MOVING[1:], [((12, 0, 0), ['w'])] * 6,
+                    [((0, 0, 1), ['w'])] + MOVING[1:], [((0, 0, 0), ['s'])] * 6,
+                    [((0, 0, 0), ['w', 'f'])] + MOVING[1:], [((0, 0, 0), ['w','LMB'])] * 6]:
+            with self.subTest(bad=bad):
+                self.guarded_step(0)
+                self.assertFalse(self.guarded_step(1, bad)[2])
+                self.assertFalse(self.guarded_step(2)[2])
+        self.assertFalse(self.guarded_step(3, reasoning=True)[2])
+        self.assertFalse(self.guarded_step(4)[2])
+        self.assertFalse(self.guarded_step(6)[2])
+
+    def test_guarded_takeover_and_slow_reply_clear_movement_history(self):
+        self.guarded()
+        for i in range(3):
+            self.guarded_step(i)
+        keep, trace, _ = self.guarded_step(3, takeover=lambda: self.game.time >= .24)
+        self.assertFalse(keep)
+        self.assertEqual('mouse_takeover', trace['reason'])
+        self.assertLessEqual(self.game.time, .253)
+        self.assertFalse(self.game.active_keys)
+        self.assertFalse(self.guarded_step(4)[2])
+        self.assertFalse(self.guarded_step(5, latency_ms=1500)[2])
+        self.assertFalse(self.guarded_step(6)[2])
+
+    def test_guarded_prediction_and_visual_stop_override_long_budget(self):
+        self.guarded()
+        for i in range(3):
+            self.guarded_step(i)
+        self.guarded_step(3, prediction=.31)
+        self.assertAlmostEqual(.31, self.game.time)
+        _, trace, _ = self.guarded_step(4, fail=lambda _: setattr(self.game, 'stalled', True))
+        self.assertEqual('no_visual_progress', trace['reason'])
+        self.assertFalse(self.game.active_keys)
+        self.assertFalse(self.guarded_step(5)[2])
+        with self.assertRaises(ValueError):
+            ContinuitySettings('guarded', 601)
+        with self.assertRaises(ValueError):
+            ContinuitySettings('guarded', 550, False)
 
     def test_profile_validates_control_semantics(self):
         with self.assertRaises(ValueError):

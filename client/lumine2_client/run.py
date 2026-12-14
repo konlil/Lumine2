@@ -33,7 +33,7 @@ class RetryBackoff:
 
 
 def _execute_batch(game, action, timing, release_keys, next_response=None, *, continuity=None,
-                   next_requested_at=0.0, predicted_latency=0.0):
+                   next_requested_at=0.0, predicted_latency=0.0, takeover=None):
     def successor_ready():
         game._check_realtime_input()
         # While the next batch is still being inferred, release_keys (movement,
@@ -89,7 +89,8 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, *, co
 
         def adaptive_handoff():
             return continuity.handoff(game, action, next_response, next_requested_at, predicted_latency,
-                                      focus, observation, trace, batch_finished_at=batch_finished_at)
+                                      focus, observation, trace, batch_finished_at=batch_finished_at,
+                                      takeover=takeover)
 
         handoff = adaptive_handoff
 
@@ -110,7 +111,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     instruction = args.instruction
     user_mouse_pause_secs = max(0.0, float(getattr(args, "user_mouse_pause_ms", 0.0)) / 1000.0)
     settings = getattr(args, "action_continuity", ContinuitySettings())
-    continuity = ActionContinuity(settings, args.action_profile) if settings.mode == "adaptive" else None
+    continuity = ActionContinuity(settings, args.action_profile) if settings.mode != "default" else None
     latency = LatencyEstimate() if continuity is not None else None
     requested_at = 0.0
 
@@ -306,8 +307,13 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                     queued = None
                     game._check_stop()
                     active_timing = {}
-                    handoff = {} if latency is None else dict(continuity=continuity, next_requested_at=requested_at,
-                                                             predicted_latency=latency.seconds)
+                    handoff = {}
+                    if continuity is not None:
+                        continuity.begin_batch(action, active_record["observation_index"],
+                                               active_record.get("reasoning_emitted", False),
+                                               latency_ms=active_record.get("inference_latency_ms", 0.0))
+                        handoff = dict(continuity=continuity, next_requested_at=requested_at,
+                                       predicted_latency=latency.seconds, takeover=mouse_guard.is_paused)
                     executing = action_executor.submit(_execute_batch, game, action, active_timing,
                                                         args.handoff_release_keys, pending, **handoff)
                     active_record["action_status"] = "executing"
