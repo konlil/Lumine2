@@ -50,7 +50,7 @@ def error_details(exc, phase):
 
 
 def infer_action(model_client, frame, instruction, system_message,
-                 observation_index, process_frame, parse_output):
+                 observation_index, process_frame, parse_output, *, observer=None, captured_at=None):
     """Return an action and its log record; only the caller writes the log."""
     started = time.perf_counter()
     record = {"observation_index": observation_index, "instruction": instruction,
@@ -60,7 +60,7 @@ def infer_action(model_client, frame, instruction, system_message,
               "inference_started_at_unix": time.time()}
     phase = "preprocess"
     try:
-        video = getattr(model_client, "frame_encoder", None) is not None and frame is not None
+        video = frame is not None and getattr(model_client, "frame_encoder", None) is not None
         options = {}
         if video:
             # Encode from the original resized pixels, not a decompressed log JPEG.
@@ -70,6 +70,13 @@ def infer_action(model_client, frame, instruction, system_message,
         record["processed_frame"] = processed
         content = ([{"type": "image_url", "image_url": f"data:image/jpeg;base64,{processed}"}]
                    if processed else [])
+        if observer is not None and processed:
+            read_started = time.perf_counter()
+            observation = observer.read(captured_at)
+            observation["read_ms"] = (time.perf_counter() - read_started) * 1000
+            record["soc_observation"] = observation
+            if "text" in observation:
+                content.append({"type": "text", "text": observation["text"]})
         phase = "request"
         record.update(request_started_at_unix=time.time(),
                       request_started_monotonic=time.perf_counter())

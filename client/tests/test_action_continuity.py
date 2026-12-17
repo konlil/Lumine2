@@ -234,6 +234,60 @@ class ActionContinuityTests(unittest.TestCase):
         self.assertFalse(keep)
         self.assertEqual([], waits)
 
+    def test_pulse_default_filters_only_unlisted_plain_keys(self):
+        for mode in ('adaptive', 'guarded'):
+            for profile in ({'*': 'pulse', 'W': 'continuous', 'Space': 'model_timed'},
+                            {'Space': 'model_timed', 'W': 'continuous', '*': 'pulse'}):
+                adapter = ActionContinuity(ContinuitySettings(mode), action_profile(profile))
+                held = ['w', 'space', 'shift', 'ctrl', 'alt', 'shiftright', 'LMB', 'RMB', 'MMB']
+                keys = held + ['tab', 'b', 'esc', 'n', 'm', '1', 'f1']
+                stroke = ((3, -2, 1), keys)
+                adapter.begin_batch([stroke] * 6, 0, False, latency_ms=300)
+                self.assertEqual([stroke] * 6, adapter.filter_pulses([stroke] * 6))
+                adapter.begin_batch([stroke] * 6, 1, False, latency_ms=300)
+                result = adapter.filter_pulses([stroke, stroke, STOP[0], stroke] + STOP[:2])
+                self.assertEqual([((3, -2, 1), held)] * 2 + [STOP[0], stroke] + STOP[:2], result)
+
+    def test_profiles_without_a_default_remain_explicit(self):
+        adapter = ActionContinuity(ContinuitySettings('guarded'), action_profile({'Tab': 'pulse'}))
+        adapter.filter_pulses([((0, 0, 0), ['m', 'tab'])] * 6)
+        self.assertEqual([((0, 0, 0), ['m'])] * 6,
+                         adapter.filter_pulses([((0, 0, 0), ['m', 'tab'])] * 6))
+        with self.assertRaises(ValueError):
+            action_profile({'*': 'continuous'})
+
+    def test_inventory_press_crossing_batches_is_not_repressed_after_release(self):
+        adapter = ActionContinuity(ContinuitySettings('guarded'), action_profile({'Tab': 'pulse'}))
+        tab = ((0, 0, 0), ['tab'])
+
+        def execute(index, frames):
+            adapter.begin_batch(frames, index, False, latency_ms=580)
+            timing = {}
+            _execute_batch(self.game, frames, timing, set(), Future(), continuity=adapter)
+            self.assertFalse(self.game.active_keys)
+            return timing['action_continuity']
+
+        first = STOP[:3] + [tab] * 3
+        self.assertEqual(first, execute(957, first)['executed_frames'])
+        second = [tab] * 4 + STOP[:2]
+        trace = execute(958, second)
+        self.assertEqual(STOP, trace['executed_frames'])
+        self.assertEqual([tab] * 4 + STOP[:2], trace['model_frames'])
+        self.assertEqual(first, execute(959, first)['executed_frames'])
+        # Preserve mouse movement, other keys and an explicit new press after an empty slice.
+        mixed = [((4, 0, 0), ['tab', 'w']), STOP[0], tab] + STOP[:3]
+        self.assertEqual([((4, 0, 0), ['w'])] + mixed[1:], execute(960, mixed)['executed_frames'])
+
+    def test_pulse_continuation_ends_on_skipped_observations_and_does_not_affect_other_keys(self):
+        adapter = ActionContinuity(ContinuitySettings('guarded'), action_profile({'Tab': 'pulse'}))
+        for index, pressed in [(0, True), (1, False), (2, False), (4, True)]:
+            frames = [((0, 0, 0), ['tab', 'shift'])] * 6
+            adapter.begin_batch(frames, index, False, latency_ms=400)
+            timing = {}
+            _execute_batch(self.game, frames, timing, set(), Future(), continuity=adapter)
+            expected = ['tab', 'shift'] if pressed else ['shift']
+            self.assertEqual([((0, 0, 0), expected)] * 6, timing['action_continuity']['executed_frames'])
+
     def guarded(self):
         self.adapter = ActionContinuity(ContinuitySettings('guarded', 550),
                                         action_profile({'W': 'continuous'}))

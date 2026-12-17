@@ -2071,6 +2071,8 @@ async def chat_completions(request: Request):
             frame_id = _frame_decoder.reference
             sys_msgs = body["messages"][:1]
             cur_user = body["messages"][-1]
+            parts = cur_user["content"]
+            transport_timing["frame_text_bytes"] = len(parts[1]["text"].encode("utf-8")) if len(parts) > 1 else 0
             transport_timing["frame_decode_ms"] = round((time.perf_counter() - t0) * 1000, 3)
         else:
             _frame_decoder.reset()
@@ -2357,6 +2359,7 @@ async def health():
             "status":        "ok",
             "engine":        ENGINE,
             "frame_transports": frame_transport.TRANSPORTS,
+            "h264_user_text": "h264-v1" in frame_transport.TRANSPORTS,
             "busy":          busy,
             "action_only_supported": True,
             "action_only_protocol_version": ACTION_ONLY_PROTOCOL_VERSION,

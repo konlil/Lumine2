@@ -10,17 +10,21 @@ import orjson
 
 
 MEDIA_TYPE = "application/vnd.lumine.h264-v1"
+MAX_TEXT_BYTES = 16 * 1024
 
 
-def negotiate(health):
+def negotiate(health, *, require_user_text=False):
     mode = os.getenv("LUMINE_FRAME_TRANSPORT", "auto").strip().lower()
     if mode not in ("auto", "jpeg", "h264"):
         raise ValueError("LUMINE_FRAME_TRANSPORT must be auto, jpeg or h264")
     if mode == "jpeg":
         return None
     if "h264-v1" not in (health.get("frame_transports") or []):
-        if mode == "h264":
+        if mode == "h264" or require_user_text:
             logging.warning("Server does not advertise h264-v1; using JPEG.")
+        return None
+    if require_user_text and health.get("h264_user_text") is not True:
+        logging.warning("Server lacks h264_user_text. Using JPEG to preserve game state.")
         return None
     try:
         import av
@@ -61,6 +65,19 @@ class FrameEncoder:
         """Consume the ACK now. A failed HTTP exchange forces a fresh IDR on the next call."""
         import av
         system, user = payload["messages"]
+        # Keep the original image and text intact for a possible JPEG resync.
+        # A caller with separate pixels may already have omitted the image.
+        parts = user["content"]
+        if not isinstance(parts, list):
+            raise ValueError("Expected a list of frame parts")
+        if parts and isinstance(parts[0], dict) and parts[0].get("type") == "image_url":
+            parts = parts[1:]
+        if parts:
+            part = parts[0]
+            if (len(parts) != 1 or not isinstance(part, dict) or set(part) != {"type", "text"}
+                    or part["type"] != "text" or not isinstance(part["text"], str)
+                    or len(part["text"].encode("utf-8")) > MAX_TEXT_BYTES):
+                raise ValueError("Expected one optional text block within the H.264 limit")
         h, w = bgr.shape[:2]
         if not self.reference or self._shape != (h, w) or system != self._system:
             self.reset()
@@ -77,8 +94,8 @@ class FrameEncoder:
             base = None
         elif not base:
             raise ValueError("Encoder did not produce a keyframe after reset")
-        # Replace the sole image with the binary suffix. Only keyframes need the unchanged prompt.
-        messages = [dict(user, content=[])]
+        # Text belongs to this frame and never affects the reference chain.
+        messages = [dict(user, content=parts)]
         if base is None:
             messages.insert(0, system)
         data = bytes(packet)

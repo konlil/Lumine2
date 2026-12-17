@@ -33,9 +33,21 @@
       "process_name": "Spider-Man2.exe"
     },
     "soc_pbs3_cn": {
-      "instruction": "优先完成当前屏幕明确的新手任务或主线任务；没有明确任务时，采集附近资源、制作基础工具并维持生存。",
+      "soc_observation": true,
+      "instruction": "优先完成当前HUD上明确的任务; 没有明确任务时，持续升级角色和装备，建造自己的建筑，探索地图",
       "action_continuity": {"mode": "guarded", "max_extension_ms": 550, "visual_feedback": true},
-      "action_profile": {"W": "continuous"},
+      "action_profile": {
+        "*": "pulse",
+        "W": "continuous",
+        "A": "continuous",
+        "S": "continuous",
+        "D": "continuous",
+        "Space": "model_timed",
+        "V": "model_timed",
+        "G": "model_timed",
+        "X": "model_timed",
+        "H": "model_timed"
+      },
       "handoff_release_keys": ["W", "A", "S", "D"],
       "process_name": "SKJH.exe"
     }

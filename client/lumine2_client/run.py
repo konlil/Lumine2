@@ -97,7 +97,8 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, *, co
     timing.update(action_started_at_unix=time.time(), action_started_monotonic=time.perf_counter(),
                   action_target_duration_ms=len(action) * game.action_duration * 1000)
     try:
-        game.step(action, keep_inputs=handoff, on_slice=on_slice, on_batch_complete=batch_completed)
+        inputs = continuity.filter_pulses(action) if continuity is not None else action
+        game.step(inputs, keep_inputs=handoff, on_slice=on_slice, on_batch_complete=batch_completed)
     finally:
         timing.update(action_finished_at_unix=time.time(), action_finished_monotonic=time.perf_counter())
 
@@ -109,6 +110,10 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
 
     instruction = args.instruction
+    observer = None
+    if getattr(args, "soc_observation", False):
+        from lumine2_client.model.soc_observation import SocObserver
+        observer = SocObserver()
     user_mouse_pause_secs = max(0.0, float(getattr(args, "user_mouse_pause_ms", 0.0)) / 1000.0)
     settings = getattr(args, "action_continuity", ContinuitySettings())
     continuity = ActionContinuity(settings, args.action_profile) if settings.mode != "default" else None
@@ -152,6 +157,7 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
             infer_action, model_client, obs,
             instruction, {"role": "system", "content": system_prompt},
             requests, process_frame, parse_output,
+            observer=observer, captured_at=metadata.get("observation_captured_at_unix"),
         )
         requests += 1
         return future

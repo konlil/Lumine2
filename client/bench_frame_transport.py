@@ -21,6 +21,7 @@ def benchmark(path, crf, keyint, limit):
     video = FrameEncoder(crf, keyint)
     receiver = FrameDecoder()
     samples = []
+    text_frames = 0
     with path.open("rb") as source:
         for line in source:
             row = orjson.loads(line)
@@ -31,7 +32,11 @@ def benchmark(path, crf, keyint, limit):
             if not row.get("system_message"):
                 raise ValueError("Use a reasoning log containing system_message")
             frame = cv2.imdecode(np.frombuffer(base64.b64decode(row["processed_frame"]), np.uint8), 1)
-            user = dict(role="user", observation_index=row["observation_index"], content=[])
+            content = [dict(type="image_url", image_url="data:image/jpeg;base64," + row["processed_frame"])]
+            text = row.get("soc_observation", {}).get("text")
+            if text is not None:
+                content.append(dict(type="text", text=text))
+            user = dict(role="user", observation_index=row["observation_index"], content=content)
             payload = dict(model="Lumine2", stream=False, max_tokens=512, include_reasoning_context=True,
                            messages=[row["system_message"], user])
             key, _ = intra.pack(payload, frame)
@@ -44,7 +49,10 @@ def benchmark(path, crf, keyint, limit):
             decoded = perf_counter()
             assert body["messages"][0] == row["system_message"]
             assert body["messages"][1]["observation_index"] == row["observation_index"]
-            url = body["messages"][1]["content"][0]["image_url"]
+            image, *parts = body["messages"][1]["content"]
+            assert parts == ([] if text is None else [dict(type="text", text=text)])
+            text_frames += int(text is not None)
+            url = image["image_url"]
             restored = cv2.imdecode(np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8), 1)
             assert restored.shape == frame.shape
             samples.append((row["transport_timing"]["request_bytes"], len(key), len(data), kind == "key",
@@ -54,7 +62,8 @@ def benchmark(path, crf, keyint, limit):
     if not samples:
         raise ValueError("No completed JPEG observations")
     jpeg, intra, wire, key, enc, dec, psnr = np.array(samples).T
-    return dict(log=path.name, frames=len(samples), crf=crf, keyint=keyint, keys=int(key.sum()),
+    return dict(log=path.name, frames=len(samples), text_frames=text_frames,
+                crf=crf, keyint=keyint, keys=int(key.sum()),
                 jpeg_KiB=jpeg.mean()/1024, intra_KiB=intra.mean()/1024, video_KiB=wire.mean()/1024,
                 video_p95_KiB=np.percentile(wire, 95)/1024, saved_pct=100*(1-wire.sum()/jpeg.sum()),
                 inter_vs_intra_saved_pct=100*(1-wire.sum()/intra.sum()), encode_ms=enc.mean(),

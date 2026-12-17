@@ -6,13 +6,19 @@ from concurrent.futures import wait
 import math
 import time
 
-from lumine2_client.model.action_protocol import NUM_CHUNK, canonical_key
+from lumine2_client.model.action_protocol import FORMAT_MAPPING, NUM_CHUNK, canonical_key
 
 
 MAX_EXTENSION_MS = 250
 MAX_GUARDED_MS = 600
 MAX_FORWARD_LATENCY_MS = 1200
 MAX_VIEW_CORRECTION = 64
+
+# Modifiers can span chords and mouse buttons can span drags. Only an explicit
+# per-key setting should change their timing.
+_PLAIN_KEYS = frozenset(FORMAT_MAPPING.values()).difference(
+    {"LMB", "RMB", "MMB", "ctrl", "alt", "shift", "ctrlright", "altright", "shiftright"}
+)
 
 
 class ActionKind(str, Enum):
@@ -52,6 +58,10 @@ def action_profile(value):
         raise ValueError("expected an object mapping keyboard or button names to action semantics")
     result = {}
     for name, semantic in value.items():
+        if name == "*":
+            if semantic != ActionKind.PULSE:
+                raise ValueError("'*' only supports the pulse default")
+            continue
         key = canonical_key(name)
         kind = ActionKind(semantic)
         if key in result:
@@ -59,6 +69,9 @@ def action_profile(value):
         if kind == ActionKind.CONTINUOUS and key in {"LMB", "MMB", "RMB"}:
             raise ValueError("mouse buttons cannot be continued")
         result[key] = kind
+    if "*" in value:
+        for key in _PLAIN_KEYS:
+            result.setdefault(key, ActionKind.PULSE)
     return result
 
 
@@ -94,16 +107,19 @@ class ActionContinuity:
     def __init__(self, settings, profile):
         self.settings = settings
         self.continuous = frozenset(key for key, kind in profile.items() if kind == ActionKind.CONTINUOUS)
+        self.pulses = frozenset(key for key, kind in profile.items() if kind == ActionKind.PULSE)
+        self._pulse_tail = frozenset()
         self.streak = 0
         self._last_index = None
 
     def begin_batch(self, action, index, reasoning, *, latency_ms):
         """Build confidence from consecutive executed observations, never from elapsed time."""
-        if self.settings.mode != "guarded":
-            return
         if self._last_index is None or index != self._last_index + 1:
             self.streak = 0
+            self._pulse_tail = frozenset()
         self._last_index = index
+        if self.settings.mode != "guarded":
+            return
         # Only sustained forward travel. Allow a small view correction but never replay it.
         steady = (not reasoning and 0 < latency_ms <= MAX_FORWARD_LATENCY_MS
                   and len(action) == NUM_CHUNK and "w" in self.continuous
@@ -111,6 +127,21 @@ class ActionContinuity:
                           for (_, _, wheel), keys in action)
                   and sum(abs(dx) + abs(dy) for (dx, dy, _), _ in action) <= MAX_VIEW_CORRECTION)
         self.streak = self.streak + 1 if steady else 0
+
+    def filter_pulses(self, action):
+        """A hold across two predictions must not become two presses after handoff releases it."""
+        if not self.pulses or not action:
+            return action
+        held = self._pulse_tail
+        # Track model intent even when an entire continuation batch is filtered out.
+        self._pulse_tail = self.pulses.intersection(action[-1][1])
+        if not held:
+            return action
+        filtered = []
+        for mouse, keys in action:
+            held = held.intersection(keys)
+            filtered.append((mouse, [key for key in keys if key not in held]))
+        return filtered
 
     def extension_limit_ms(self):
         cap = self.settings.max_extension_ms

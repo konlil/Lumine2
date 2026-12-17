@@ -131,6 +131,18 @@ Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game
 
 Key names follow `FORMAT_MAPPING` in `lumine2_client/model/action_protocol.py` and are case-insensitive, for example `Up`, `Shift`, `Space` and `LB`. Unknown settings, incorrect types and unsupported key names cause startup errors.
 
+### Live SOC game state
+
+The bundled configuration enables `games.soc_pbs3_cn.soc_observation`. Start a compatible game build with the separate argument `-lumineObservation`, then run `start_lumine_client.bat` as usual. Set the option to `false` or omit it to disable it. Other games default to off.
+
+Before sending each screenshot, the inference worker reads `http://127.0.0.1:18765/game/observation`. The model receives the play state, UI, up to six task objectives, held item, six hotbar slots and bindings as text alongside the image. The text enters model history and the local JSONL log.
+
+Update and restart the server first, then start the client. Leave `LUMINE_FRAME_TRANSPORT=auto` and install `av>=14,<17` on both ends. When the codecs are available and `/health` lists `h264-v1` in `frame_transports` with `h264_user_text` set to `true`, both keyframes and deltas carry the current turn's text. For older servers the client warns and preserves the text by sending JPEG. Set `LUMINE_FRAME_TRANSPORT=jpeg` to force JPEG.
+
+To verify both features, look for `key` or `delta` in `transport_timing.frame_type` and a positive `transport_timing.server_timing.frame_text_bytes` in the same log entry. The byte count measures the UTF-8 text reconstructed on the server. It is zero on image-only turns, which still use video compression.
+
+Check `soc_observation.status` in each log entry. On success (`ok`), `text` contains the attached text and `frame_delta_ms` measures game sample time minus screenshot time. A socket timeout (25 ms), non-200 response, malformed snapshot, sample age over 300 ms or time difference over 300 ms results in an image-only turn. The client waits one second before retrying after a connection error and never reuses an old snapshot.
+
 <a id="adaptive-handoff"></a>
 
 ### Adaptive movement handoff
@@ -142,6 +154,8 @@ Set `action_continuity.mode` to `adaptive` at the top level of `config.json` and
 | `action_continuity.max_extension_ms` | `180` | Integer from 0 to 250. The hold ends at the earlier of this limit from the last slice and the predicted action reply time. Set 0 to skip the adaptive wait. |
 | `action_continuity.visual_feedback` | `true` | Require evidence of motion in the existing capture and release on a scene change or a stall. A fresh frame and unchanged foreground window are required in either setting. |
 | `games.<game>.action_profile` | `{}` | Map protocol key names to `continuous`, `pulse`, `model_timed`, `relative_motion`, or `unknown`. Only keyboard movement explicitly marked `continuous` can be extended. |
+
+In `adaptive` and `guarded` modes, `"*": "pulse"` in the game profile suppresses repeated presses of ordinary keyboard keys held across consecutive batches. A release allows a new press. Mouse buttons and left/right Shift, Ctrl and Alt retain their timing by default. Individual entries override `*` in either order. Set hold-sensitive keys to `model_timed` to preserve the model's timing, or mark movement keys `continuous` to opt into the movement policy. Without `*`, only explicit `pulse` entries are filtered.
 
 An extension can hold a movement key only when it is still down and present in both final slices. Other inputs follow model timing. A stop, focus loss, expired deadline, failed request, or incompatible reply ends the hold. The client excludes replies with an inline thought from the action latency estimate and releases held movement when it receives one.
 

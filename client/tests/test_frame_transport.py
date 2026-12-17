@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -39,7 +39,8 @@ class TransportTests(unittest.TestCase):
         self.received = []
         self.sent = []
         self.client._request = self.handle
-        env = patch.dict(os.environ, {'LUMINE_FRAME_TRANSPORT': 'auto', 'LUMINE_H264_CRF': '26'})
+        env = patch.dict(os.environ, {'LUMINE_FRAME_TRANSPORT': 'auto', 'LUMINE_H264_CRF': '26',
+                                      'LUMINE_H264_KEYINT': '30'})
         env.start()
         self.addCleanup(env.stop)
 
@@ -58,8 +59,8 @@ class TransportTests(unittest.TestCase):
         else:
             from sash.frame_transport import MEDIA_TYPE, FrameRejected, unpack
             self.assertEqual(kw['headers']['Content-Type'], MEDIA_TYPE)
-            body, packet = unpack(wire)
             try:
+                body, packet = unpack(wire)
                 self.decoder.restore(body, packet)
             except FrameRejected:
                 response.status_code = 409
@@ -68,11 +69,13 @@ class TransportTests(unittest.TestCase):
             response.headers['X-Lumine-Frame-Id'] = self.decoder.reference
         self.received.append(body)
         reply = '<|action_start|>0 0 0' + '<|action_sep|>' * 6 + '<|action_end|>'
-        response._content = orjson.dumps({'choices': [{'message': {'content': reply}}]})
+        response._content = orjson.dumps({'choices': [{'message': {'content': reply}}],
+                                          'reasoning_context': {'history': []}})
         return response
 
-    def send(self, image, index=0):
-        _, _, record = infer_action(self.client, image, '', self.system, index, process_frame, parse_output)
+    def send(self, image, index=0, *, observer=None):
+        _, _, record = infer_action(self.client, image, '', self.system, index, process_frame, parse_output,
+                                    observer=observer)
         self.assertNotIn('error', record, record.get('error'))
         messages = self.received[-1]['messages']
         self.assertEqual(messages[0], self.system)
@@ -89,12 +92,81 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(json.loads(self.sent[0])['messages'][1]['content'][0]['image_url'],
                          'data:image/jpeg;base64,' + process_frame(self.image))
 
-    def negotiate(self):
+    def negotiate(self, *, text=False):
         self.health['frame_transports'] = ['h264-v1']
-        self.client.check_server_config(log_path=self.log)
+        if text:
+            self.health['h264_user_text'] = True
+        self.client.check_server_config(log_path=self.log, require_user_text=text)
         self.assertIsNotNone(getattr(self.client, 'frame_encoder', None), 'No negotiated encoder')
         from sash.frame_transport import FrameDecoder
         self.decoder = FrameDecoder()
+
+    @unittest.skipUnless(av, 'Requires PyAV and Pillow')
+    def test_live_text_is_frame_local_in_both_modes(self):
+        for reasoning in (False, True):
+            with self.subTest(reasoning=reasoning):
+                self.health.update(reasoning=reasoning, reasoning_history_rounds=15)
+                self.negotiate(text=True)
+                observer = Mock()
+                for index, text in enumerate(('任务：点火\n实际手持：石刃', '火把 → 数字键4 → 输出 Four',
+                                              None, '实际手持：火把')):
+                    observer.read.return_value = dict(status='ok', text=text) if text else dict(status='http_503')
+                    timing = self.send(self.image, index, observer=observer)
+                    self.assertEqual(timing['frame_type'], 'key' if index == 0 else 'delta')
+                    header = orjson.loads(self.sent[-1].split(b'\n', 1)[0])
+                    self.assertEqual(len(header['messages']), 2 if index == 0 else 1)
+                    expected = [{'type': 'text', 'text': text}] if text else []
+                    self.assertEqual(header['messages'][-1]['content'], expected)
+                    user = self.received[-1]['messages'][-1]
+                    self.assertEqual(user['content'][1:], expected)
+                    if reasoning:
+                        self.assertEqual(user['observation_index'], index)
+                    else:
+                        self.assertTrue(header['action_only'])
+
+    @unittest.skipUnless(av, 'Requires PyAV and Pillow')
+    def test_resync_preserves_original_image_and_current_text(self):
+        self.negotiate(text=True)
+        observer = Mock()
+        observer.read.side_effect = [dict(text='旧状态'), dict(text='新状态'), dict(text='恢复')]
+        self.send(self.image, observer=observer)
+        self.decoder.reset()
+        timing = self.send(self.image, 1, observer=observer)
+        self.assertEqual(timing['frame_type'], 'jpeg_resync')
+        self.assertEqual(observer.read.call_count, 2)
+        self.assertEqual(len(self.received), 2)
+        self.assertEqual(self.received[-1]['messages'][-1]['content'], [
+            {'type': 'image_url', 'image_url': 'data:image/jpeg;base64,' + process_frame(self.image)},
+            {'type': 'text', 'text': '新状态'},
+        ])
+        self.assertEqual(self.send(self.image, 2, observer=observer)['frame_type'], 'key')
+        self.assertEqual(self.received[-1]['messages'][-1]['content'][1]['text'], '恢复')
+
+    def test_text_requires_explicit_capability_and_respects_jpeg(self):
+        self.health['frame_transports'] = ['jpeg', 'h264-v1']
+        for setting, flag in (('auto', False), ('h264', 'true'), ('jpeg', True)):
+            with self.subTest(setting=setting, flag=flag), patch.dict(os.environ, {'LUMINE_FRAME_TRANSPORT': setting}):
+                self.health['h264_user_text'] = flag
+                self.client.check_server_config(log_path=self.log, require_user_text=True)
+                self.assertIsNone(self.client.frame_encoder)
+                observer = Mock()
+                observer.read.return_value = dict(text='火把')
+                self.assertEqual(self.send(self.image, observer=observer)['frame_type'], 'jpeg')
+                self.assertEqual(self.received[-1]['messages'][-1]['content'][1]['text'], '火把')
+
+    def test_server_only_accepts_one_bounded_text_block(self):
+        import zlib
+        from sash.frame_transport import FrameRejected, MAX_TEXT_BYTES, unpack
+        packet = b'packet'
+        meta = dict(base=None, width=320, height=192, crc32=zlib.crc32(packet))
+        part = {'type': 'text', 'text': '火把'}
+        for invalid in ('text', [part, part], [None], [dict(part, text=42)],
+                        [dict(part, image_url='extra')], [{'type': 'image_url', 'image_url': 'extra'}],
+                        [dict(part, text='火' * (MAX_TEXT_BYTES // 3 + 1))]):
+            messages = [self.system, dict(role='user', content=invalid)]
+            wire = orjson.dumps(dict(frame_meta=meta, messages=messages)) + b'\n' + packet
+            with self.assertRaises(FrameRejected):
+                unpack(wire)
 
     @unittest.skipUnless(av, 'Requires PyAV and Pillow')
     def test_delta_cut_resize_and_reset(self):

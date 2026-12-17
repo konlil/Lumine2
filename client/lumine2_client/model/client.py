@@ -136,7 +136,7 @@ class ModelClient:
     def _authorization(self):
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
-    def check_server_config(self, *, log_path):
+    def check_server_config(self, *, log_path, require_user_text=False):
         """Validate server-owned context policy, select the mode, and log it."""
         health_url = self._service_route("/health")
         try:
@@ -173,7 +173,7 @@ class ModelClient:
             if key in health:
                 config[key] = health[key]
         from lumine2_client.model.frame_transport import negotiate
-        self.frame_encoder = negotiate(health)
+        self.frame_encoder = negotiate(health, require_user_text=require_user_text)
         transport = "h264-v1" if self.frame_encoder else "jpeg"
         print(f"Frame transport: {transport}", flush=True)
         print(f"Model server configuration ({mode} mode): "
@@ -185,6 +185,7 @@ class ModelClient:
             "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
             "api_url": self.api_url,
             "frame_transport": transport,
+            "h264_user_text": health.get("h264_user_text") is True,
             "mode": mode,
             "reasoning": reasoning,
             "server_config": config,

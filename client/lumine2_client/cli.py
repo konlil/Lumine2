@@ -155,7 +155,7 @@ def select_game(args, games):
     return args.game
 
 
-def load_prompt(game, mode):
+def load_prompt(game, mode, *, soc_observation=False):
     """Join the shared game prompt with the ending for the server-selected mode."""
     game_path = GAME_ROOT / f"{game}.txt"
     suffix = "" if prompt_language(game) == "zh" else f".{prompt_language(game)}"
@@ -163,6 +163,9 @@ def load_prompt(game, mode):
     body = game_path.read_text(encoding="utf-8-sig").rstrip()
     if not body:
         raise ValueError(f"Empty system prompt: {game_path}")
+    if soc_observation:
+        from lumine2_client.model.soc_observation import STATE_GUIDANCE
+        body += "\n\n" + STATE_GUIDANCE
     ending = mode_path.read_text(encoding="utf-8-sig").strip()
     print(f"Using game prompt ({mode} mode): {game_path} + {mode_path.name}", flush=True)
     return body + "\n\n" + ending
@@ -208,8 +211,11 @@ def run_evaluation(run_loop, argv=None):
         with StopController() as stop, make_model_client(endpoint=args.model_api_url) as client:
             if args.stop_on_stdin_close:
                 stop_when_closed(args.stop_descriptor, stop.event)
-            server_config = stop.call(client.check_server_config, log_path=save_path)
-            prompt = load_prompt(args.game, client.mode)
+            if args.soc_observation:
+                print("SOC observation enabled (127.0.0.1:18765). Sending game state with frames.", flush=True)
+            server_config = stop.call(client.check_server_config, log_path=save_path,
+                                      require_user_text=args.soc_observation)
+            prompt = load_prompt(args.game, client.mode, soc_observation=args.soc_observation)
             system_prompt = build_system_prompt(
                 prompt, args.instruction, server_config.get("reasoning_history_rounds"))
             model = InterruptibleModel(client, stop)

@@ -13,7 +13,8 @@
 
 **可选二进制传输 `h264-v1`**：[客户端配置](../../client/docs/CONFIGURATION.zh-CN.md) 中的帧间压缩只用于单帧、非流式请求。默认 JSON 接口继续接受 JPEG。Server 安装 `av>=14,<17` 并重启后，`GET /health` 的 `frame_transports` 会列出 `h264-v1`。
 
-- 同一 POST 地址，`Content-Type: application/vnd.lumine.h264-v1`。请求体为单行 UTF-8 JSON、一个换行字节和一个 Annex B 访问单元。禁用 B 帧和编码等待，每次请求对应一幅图像。JSON 的 `frame_meta` 包含原始 `width`、`height`、二进制部分的 `crc32` 和 `base`；最后一条用户消息保留 `observation_index`，`content` 为 `[]`。
+- 同一 POST 地址，`Content-Type: application/vnd.lumine.h264-v1`。请求体为单行 UTF-8 JSON、一个换行字节和一个 Annex B 访问单元。禁用 B 帧和编码等待，每次请求对应一幅图像。JSON 的 `frame_meta` 包含原始 `width`、`height`、二进制部分的 `crc32` 和 `base`。最后一条用户消息保留 `observation_index`，纯图片使用 `"content":[]`。
+- 当 `GET /health` 返回 `"h264_user_text":true` 时，关键帧和增量帧都可以携带 `"content":[{"type":"text","text":"实际手持：火把"}]`。只接受一个文字块，文字上限为 16 KiB（UTF-8）。服务端还原后按图片、文字的顺序交给模型。文字只来自当前请求，缺省时不沿用上一帧。响应头 `X-Evaluation-Timing` 的 `frame_text_bytes` 记录解码后的文字字节数。旧服务端需要使用 JPEG JSON 请求发送图文。
 - 关键帧包含参数集、完整系统消息和 `base: null`。增量帧仅发送用户消息，`base` 必须与上一次成功响应的 `X-Lumine-Frame-Id` 一致。解码器和缓存提示词归当前单请求槽所有。收到合法帧后恢复完整 JPEG 和系统消息，原来的历史管理和推理逻辑继续使用独立图片。`POST /reset` 清空视频参考状态。
 - 仅在推理前拒绝视频帧时返回 `409` 和 `X-Lumine-Frame-Error: resync`；客户端只在这个信号下把同一帧以 JPEG 重发一次。普通繁忙、网络超时或响应丢失不重发这次推理；下一次视频请求从关键帧开始。
 

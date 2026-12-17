@@ -12,7 +12,8 @@ from lumine2_client.paths import CONFIG_PATH
 # makes sense per game.
 REQUIRED_CONFIG_FIELDS = {"default_instruction", "default_handoff_release_keys"}
 CONFIG_FIELDS = REQUIRED_CONFIG_FIELDS | {"games", "action_continuity"}
-GAME_CONFIG_FIELDS = {"instruction", "process_name", "handoff_release_keys", "action_profile", "action_continuity"}
+GAME_CONFIG_FIELDS = {"instruction", "process_name", "handoff_release_keys", "action_profile",
+                      "action_continuity", "soc_observation"}
 
 
 def read_config(config_path, known_games):
@@ -33,6 +34,8 @@ def read_config(config_path, known_games):
         raise ValueError(f"{path}: games must be an object keyed by game name")
     for name, game_config in games.items():
         _check_section(game_config, GAME_CONFIG_FIELDS, f"{path}: games.{name}")
+        if type(game_config.get("soc_observation", False)) is not bool:
+            raise ValueError(f"{path}: games.{name}.soc_observation must be a boolean")
         if name not in known_games:
             print(f"Warning: game {name!r} in {path} has no prompt in prompts/games/; its settings are ignored", flush=True)
     return config
@@ -80,3 +83,4 @@ def apply_config(args, known_games):
     args.handoff_release_keys = game_config.get("handoff_release_keys", config["default_handoff_release_keys"])
     args.action_continuity = game_config.get("action_continuity", config.get("action_continuity", ContinuitySettings()))
     args.action_profile = game_config.get("action_profile", {})
+    args.soc_observation = game_config.get("soc_observation", False)

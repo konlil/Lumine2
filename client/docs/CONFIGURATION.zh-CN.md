@@ -62,7 +62,7 @@ cd D:\Github\Lumine2\client
 
 看每步的 `transport_timing`：`frame_type` 为 `key`、`delta`、`jpeg` 或 `jpeg_resync`，`request_bytes` 为最后一次请求大小，重传时另加 `rejected_bytes`。`request_encode_ms` 包含视频编码或 JSON 打包；`server_timing.frame_decode_ms` 包含云端还原和转 JPEG 时间，已计入 `server_total_ms`。判断是否流畅要比较相邻动作空档，不能只看压缩率。
 
-在 `client/` 下可用 `python bench_frame_transport.py execution_data/原始日志.jsonl --crf 26 --keyint 30` 离线回放带 `system_message` 的原始 Reasoning 日志。需要本仓库的 `server/` 源码、PyAV 和 Pillow，不需要 GPU。回放比较原始请求、逐帧 H.264 和帧间 H.264；后两者的差异包括提示词复用。回放输入是历史 JPEG 解码图，实际运行直接编码缩放后的原始像素。PSNR 衡量像素误差，不代表任务成功率。
+在 `client/` 下可用 `python bench_frame_transport.py execution_data/原始日志.jsonl --crf 26 --keyint 30` 离线回放带 `system_message` 的原始 Reasoning 日志。需要本仓库的 `server/` 源码、PyAV 和 Pillow，不需要 GPU。回放比较原始请求、逐帧 H.264 和帧间 H.264，后两者的差异包括提示词复用。回放逐帧核对解码后的文字与日志是否一致，`text_frames` 是带文字的帧数。回放输入是历史 JPEG 解码图，实际运行直接编码缩放后的原始像素。PSNR 衡量像素误差，不代表任务成功率。
 
 ### 模型服务地址
 
@@ -177,6 +177,18 @@ cd D:\Github\Lumine2\client
 
 配置项名写错、类型不对或按键名不支持时，启动时会直接报错。
 
+### SOC 实时游戏状态
+
+仓库的 `games.soc_pbs3_cn.soc_observation` 已设为 `true`。用独立参数 `-lumineObservation` 启动支持观察服务的游戏包，然后照常运行 `start_lumine_client.bat`。设为 `false` 或删除该项即可关闭，其他游戏默认关闭。
+
+启用后，推理线程在每次发送截图前读取 `http://127.0.0.1:18765/game/observation`。客户端把局内外状态、界面、任务进度（前 6 个目标）、实际手持、六格快捷栏和按键作为同一轮的文字发给模型。文字会进入模型历史和本地 JSONL 日志。
+
+先更新并重启服务端，再启动客户端。保留 `LUMINE_FRAME_TRANSPORT=auto`。当双端编解码可用，且 `/health` 的 `frame_transports` 包含 `h264-v1`、`h264_user_text` 为 `true` 时，关键帧和增量帧都会携带当轮状态。旧服务端缺少文字支持时，客户端会打印警告并以 JPEG 发送图文。设置为 `jpeg` 可手动关闭压缩。
+
+确认同时生效时，检查同一条执行日志的 `transport_timing.frame_type` 为 `key` 或 `delta`，且 `transport_timing.server_timing.frame_text_bytes` 大于 0。后者是服务端还原出的文字的 UTF-8 字节数。没有状态时为 0，视频压缩继续生效。
+
+查看每步日志中的 `soc_observation.status`。成功时为 `ok`，`text` 是实际附加的文字，`frame_delta_ms` 是游戏采样时间减去截图时间。请求超时（套接字超时 25 ms）、非 200 响应、格式错误、快照超过 300 ms 或与截图相差超过 300 ms 时，该轮只发送截图。连接错误后间隔 1 秒再尝试，不复用旧快照。
+
 <a id="adaptive-handoff"></a>
 
 ### 自适应移动续接
@@ -192,6 +204,10 @@ cd D:\Github\Lumine2\client
 | `action_continuity.max_extension_ms` | `180` | `adaptive` 允许 0 至 250，`guarded` 允许 0 至 600 的整数。设为 0 可跳过续接等待。 |
 | `action_continuity.visual_feedback` | `true` | `guarded` 必须开启。检查画面是否持续变化，场景突变、停滞、画面过期或前台窗口变化时松键。 |
 | `games.<game>.action_profile` | `{}` | 将动作协议中的按键映射为 `continuous`、`pulse`、`model_timed`、`relative_motion` 或 `unknown`。只有明确标记为 `continuous` 的键盘移动键可以续接。 |
+
+在 `guarded` 或 `adaptive` 模式下，给 `action_profile` 加上 `"*": "pulse"`，普通键默认按一次触发，只需配置例外。比如 SOC 的 `Tab`、`B`、`Esc` 和 `N` 自动去重；`W/A/S/D` 标为 `continuous`（`guarded` 只延长 W），`Space`、`V`、`G`、`X`、`H` 标为 `model_timed`，保留模型给出的按键时序，不做跨批去重或额外续按。鼠标按键和左右 Shift、Ctrl、Alt 默认保留原时序。单键配置优先，顺序不限。省略 `*` 时仅对显式标为 `pulse` 的键去重。
+
+`pulse` 只跳过上一批末尾持续到下一批开头的按键，避免把打开背包变成打开后又关闭。模型输出松键后再按，或观察编号不连续时，允许重新触发。日志中 `action_continuity.model_frames` 为原始预测，`executed_frames` 为实际执行的时间片。
 
 续接只保持最后两片动作都包含且仍按住的移动键。其他输入遵循模型时序。收到停止指令、失去焦点、超时、请求失败或收到不兼容的回复时会松键。带内联思考的回复不参与动作延迟估计，收到后松开续接的移动键。
 

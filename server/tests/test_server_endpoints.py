@@ -65,6 +65,14 @@ class EndpointTests(unittest.TestCase):
         })
         return ns, state, ex, HTTPException
 
+    def test_health_advertises_frame_text_only_with_h264(self):
+        ns, _, _, _ = self._build_http_env()
+        for transports in (["jpeg"], ["jpeg", "h264-v1"]):
+            with patch.object(ns["frame_transport"], "TRANSPORTS", transports):
+                report = asyncio.run(ns["health"]())
+                self.assertEqual(report["frame_transports"], transports)
+                self.assertIs(report["h264_user_text"], "h264-v1" in transports)
+
     def test_health_reports_the_executor_device_without_querying_cuda_per_request(self):
         ns, _, ex, _ = self._build_http_env()
         ex.kv_seq.device = torch.device("cuda:1")

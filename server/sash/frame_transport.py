@@ -15,6 +15,7 @@ except (ImportError, OSError, ValueError):
 
 MEDIA_TYPE = "application/vnd.lumine.h264-v1"
 TRANSPORTS = ["jpeg", "h264-v1"] if av is not None else ["jpeg"]
+MAX_TEXT_BYTES = 16 * 1024
 
 
 class FrameRejected(ValueError):
@@ -39,8 +40,19 @@ def unpack(raw):
                 raise FrameRejected("Keyframe requires a prompt")
         elif not isinstance(base, str) or len(base) != 32:
             raise FrameRejected("Invalid reference")
-        if messages[-1]["role"] != "user" or messages[-1]["content"] != [] or body.get("stream"):
+        content = messages[-1]["content"]
+        if messages[-1]["role"] != "user" or body.get("stream"):
             raise FrameRejected("Expected one non-streaming observation")
+        # The image lives exclusively in the binary suffix. Validate the optional
+        # text before acquiring a slot or advancing the decoder reference.
+        if not isinstance(content, list) or len(content) > 1:
+            raise FrameRejected("Expected at most one text block")
+        if content:
+            part = content[0]
+            if (not isinstance(part, dict) or set(part) != {"type", "text"}
+                    or part["type"] != "text" or not isinstance(part["text"], str)
+                    or len(part["text"].encode("utf-8")) > MAX_TEXT_BYTES):
+                raise FrameRejected("Invalid frame text")
         packet = raw[split + 1:]
         if zlib.crc32(packet) != meta["crc32"]:
             raise FrameRejected("Damaged frame")
@@ -85,7 +97,9 @@ class FrameDecoder:
             buf = io.BytesIO()
             image.save(buf, format="JPEG", quality=95)
             url = "data:image/jpeg;base64," + base64.b64encode(buf.getbuffer()).decode("ascii")
-            body["messages"][-1]["content"] = [{"type": "image_url", "image_url": url}]
+            # Each turn carries its own text, including deltas. Only the system
+            # message is shared with the previous turn.
+            body["messages"][-1]["content"].insert(0, {"type": "image_url", "image_url": url})
         except (ValueError, OSError, av.error.FFmpegError) as exc:
             self.reset()
             raise FrameRejected("Cannot reconstruct frame") from exc
